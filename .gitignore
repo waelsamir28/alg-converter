@@ -1,0 +1,8 @@
+node_modules/
+dist/
+desktop/bin/
+desktop/obj/
+publish/
+test-results/
+playwright-report/
+desktop/remove-files.nsh

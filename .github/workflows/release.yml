@@ -1,0 +1,61 @@
+name: ALG-CONVERT
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci
+      - run: npx tsc --noEmit && npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          npm run preview &
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://localhost:4173 -o /dev/null
+          npx playwright test
+      - uses: actions/upload-artifact@v4
+        with: {name: web, path: dist}
+  windows:
+    runs-on: windows-latest
+    needs: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: web, path: dist}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '8.0.x'}
+      - run: dotnet publish desktop -c Release -r win-x64 --self-contained true -o publish
+      - run: ./desktop/smoke.ps1
+      - run: choco install nsis -y --no-progress
+      - name: Package
+        shell: pwsh
+        run: |
+          $root=(Resolve-Path publish).Path
+          $lines=foreach($f in Get-ChildItem publish -File -Recurse){'Delete "$INSTDIR\'+[IO.Path]::GetRelativePath($root,$f.FullName)+'"'}
+          $lines+=foreach($d in Get-ChildItem publish -Directory -Recurse | Sort-Object FullName -Descending){'RMDir "$INSTDIR\'+[IO.Path]::GetRelativePath($root,$d.FullName)+'"'}
+          $lines | Set-Content desktop/remove-files.nsh -Encoding utf8BOM
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /INPUTCHARSET UTF8 desktop/setup.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS failed' }
+          Compress-Archive publish/* ALG-CONVERT-Portable-x64.zip
+          Get-FileHash ALG-CONVERT-* -Algorithm SHA256 | ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } | Set-Content SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            ALG-CONVERT-*
+            SHA256SUMS.txt
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: windows-x64}
+      - run: gh release create "$GITHUB_REF_NAME" ALG-CONVERT-* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
